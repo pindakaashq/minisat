@@ -28,6 +28,8 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 #include "minisat/utils/Options.h"
 #include "minisat/core/SolverTypes.h"
 
+#include "minisat/minisatup.h"
+
 
 namespace Minisat {
 
@@ -234,7 +236,7 @@ protected:
     //
     int64_t             conflict_budget;    // -1 means no budget.
     int64_t             propagation_budget; // -1 means no budget.
-    bool                asynch_interrupt;
+    volatile bool       asynch_interrupt;
 
     // Main internal methods:
     //
@@ -276,7 +278,10 @@ protected:
     int      decisionLevel    ()      const; // Gives the current decisionlevel.
     uint32_t abstractLevel    (Var x) const; // Used to represent an abstraction of sets of decision levels.
     CRef     reason           (Var x) const;
+    bool     isReasonLazy     (Var x) const;
+    CRef     reasonLazy       (Var x);
     int      level            (Var x) const;
+    int      level            (Lit l) const;
     double   progressEstimate ()      const; // DELETE THIS ?? IT'S NOT VERY USEFUL ...
     bool     withinBudget     ()      const;
     void     relocAll         (ClauseAllocator& to);
@@ -294,6 +299,131 @@ protected:
     // Returns a random integer 0 <= x < size. Seed must never be 0.
     static inline int irand(double& seed, int size) {
         return (int)(drand(seed) * size); }
+
+    // Proof output
+public:
+    FILE* output = NULL;
+    vec<Lit> oc;
+private:
+    void outputPrintClause(const vec<Lit>& ps) {
+        for (int i = 0; i < ps.size(); i++)
+            fprintf(output, "%i ", LitToint(ps[i]));
+        fprintf(output, "0\n");
+    }
+    void outputPrintClause(const Clause& c) {
+        for (int i = 0; i < c.size(); i++)
+            fprintf(output, "%i ", LitToint(c[i]));
+        fprintf(output, "0\n");
+    }
+    void outputPrintClauseDeleted(const vec<Lit>& ps) {
+        fprintf(output, "d ");
+        outputPrintClause(ps);
+    }
+    void outputPrintClauseDeleted(const Clause& c) {
+        fprintf(output, "d ");
+        outputPrintClause(c);
+    }
+
+    // ====== BEGIN IPASIR-UP ================================================
+public:
+    struct IPASIRUPStats {
+        size_t unsat = 0;
+        size_t skipped = 0;
+        size_t unit = 0;
+        size_t watched = 0;
+        size_t ff = 0;
+        size_t ff_conf = 0;
+        size_t ff_prop = 0;
+        size_t uf = 0;
+        size_t uu = 0;
+        size_t tf = 0;
+        size_t tf_prop = 0;
+        size_t tf_unprop = 0;
+        size_t tu = 0;
+        size_t tt = 0;
+    } ipasirup_stats;
+
+private:
+    static constexpr CRef CRef_External = CRef_Undef - 1;
+protected:
+    MiniSatUP::ExternalPropagator *external_propagator = nullptr;
+private:
+    int notify_assignment_index = 0;
+    bool notify_backtrack = false;
+private:
+    std::vector<int> getCurrentModel();
+    void external_get_reason(Lit lit, vec<Lit>& ps);
+private:
+    int calculate_lit_sort_index(Lit lit);
+    void sort_clause_solving(vec<Lit>& ps);
+    bool add_clause_solving(vec<Lit>& ps, bool forgettable, CRef& conflict, bool& propagate);
+    CRef add_clause_lazy(Lit lit, vec<Lit>& ps);
+
+public:
+    // Connect an external propagator, which can propagate, explain, add
+    // clauses, and check models. Only one propagator can be connected, and it
+    // only sees the variables it observes (see 'add_observed_var').
+    // Disconnecting the propagator resets all observed variables.
+    //
+    //   require (VALID)
+    //   ensure (VALID)
+    //
+    void connect_external_propagator(MiniSatUP::ExternalPropagator *external_propagator);
+    void disconnect_external_propagator ();
+
+    // Mark a variable as relevant to the external propagator. Notifications,
+    // external propagation, and clauses added during search are all over
+    // observed variables. A fresh variable can be observed, also during
+    // solving.
+    //
+    //   require (VALID_OR_SOLVING)
+    //   ensure (VALID_OR_SOLVING)
+    //
+    void add_observed_var (int var);
+
+    // Removes the 'observed' flag from the given variable. A variable can be
+    // set unobserved only between solve calls, not during it (to guarantee
+    // that no yet unexplained external propagation involves it).
+    //
+    //   require (VALID)
+    //   ensure (VALID)
+    //
+    void remove_observed_var (int var);
+
+    // Removes all the 'observed' flags from the variables. Disconnecting the
+    // propagator invokes this step as well.
+    //
+    //   require (VALID)
+    //   ensure (VALID)
+    //
+    void reset_observed_vars ();
+
+    // Whether the variable of 'lit' is assigned by a decision above the root
+    // level.
+    //
+    //   require (VALID_OR_SOLVING)
+    //   ensure (VALID_OR_SOLVING)
+    //
+    bool is_decision (int lit);
+
+    // Force the search to backtrack to 'new_level'. This only has an effect
+    // during the propagator's 'decide' callback, and the propagator is then
+    // notified of the backtrack via 'notify_backtrack'.
+    //
+    //   require (SOLVING)
+    //   ensure (SOLVING)
+    //
+    void force_backtrack (size_t new_level);
+
+    // ====== END IPASIR-UP ==================================================
+
+    // CaDiCal interface
+protected:
+    MiniSatUP::Terminator* terminator = nullptr;
+    MiniSatUP::Learner* learner = nullptr;
+public:
+    void connect_terminator(MiniSatUP::Terminator* terminator) { this->terminator = terminator; }
+    void connect_learner(MiniSatUP::Learner* learner) { this->learner = learner; }
 };
 
 
@@ -301,7 +431,10 @@ protected:
 // Implementation of inline methods:
 
 inline CRef Solver::reason(Var x) const { return vardata[x].reason; }
+inline bool Solver::isReasonLazy(Var x) const { return reason(x) == CRef_External; }
+
 inline int  Solver::level (Var x) const { return vardata[x].level; }
+inline int  Solver::level (Lit l) const { return level(var(l)); }
 
 inline void Solver::insertVarOrder(Var x) {
     if (!order_heap.inHeap(x) && decision[x]) order_heap.insert(x); }
@@ -342,8 +475,15 @@ inline bool     Solver::addClause       (Lit p, Lit q, Lit r)   { add_tmp.clear(
 inline bool     Solver::addClause       (Lit p, Lit q, Lit r, Lit s){ add_tmp.clear(); add_tmp.push(p); add_tmp.push(q); add_tmp.push(r); add_tmp.push(s); return addClause_(add_tmp); }
 
 inline bool     Solver::isRemoved       (CRef cr)         const { return ca[cr].mark() == 1; }
-inline bool     Solver::locked          (const Clause& c) const { return value(c[0]) == l_True && reason(var(c[0])) != CRef_Undef && ca.lea(reason(var(c[0]))) == &c; }
-inline void     Solver::newDecisionLevel()                      { trail_lim.push(trail.size()); }
+inline bool     Solver::locked          (const Clause& c) const { return value(c[0]) == l_True && reason(var(c[0])) != CRef_Undef && !isReasonLazy(var(c[0])) && ca.lea(reason(var(c[0]))) == &c; }
+inline void     Solver::newDecisionLevel()                      {
+    trail_lim.push(trail.size());
+    if (external_propagator) {
+        assert(notify_backtrack == false);
+        assert(notify_assignment_index == trail.size());
+        external_propagator->notify_new_decision_level();
+    }
+}
 
 inline int      Solver::decisionLevel ()      const   { return trail_lim.size(); }
 inline uint32_t Solver::abstractLevel (Var x) const   { return 1 << (level(x) & 31); }
@@ -373,6 +513,7 @@ inline void     Solver::clearInterrupt(){ asynch_interrupt = false; }
 inline void     Solver::budgetOff(){ conflict_budget = propagation_budget = -1; }
 inline bool     Solver::withinBudget() const {
     return !asynch_interrupt &&
+           (terminator == nullptr || !terminator->terminate()) &&
            (conflict_budget    < 0 || conflicts < (uint64_t)conflict_budget) &&
            (propagation_budget < 0 || propagations < (uint64_t)propagation_budget); }
 

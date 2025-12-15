@@ -27,6 +27,12 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 
 using namespace Minisat;
 
+
+// debug print vec<Lit>, vec<Var>
+void print_vec_lit(const vec<Lit>& v) { for (int i = 0; i < v.size(); i++) printf("%d ", LitToint(v[i])); printf("\n"); }
+void print_vec_var(const vec<Var>& v) { for (int i = 0; i < v.size(); i++) printf("%d ", LitToint(mkLit(v[i]))); printf("\n"); }
+
+
 //=================================================================================================
 // Options:
 
@@ -156,6 +162,11 @@ bool Solver::addClause_(vec<Lit>& ps)
     assert(decisionLevel() == 0);
     if (!ok) return false;
 
+    // proof keep original clause for output
+    if (output) {
+        ps.copyTo(oc);
+    }
+
     // Check if clause is satisfied and remove false/duplicate literals:
     sort(ps);
     Lit p; int i, j;
@@ -165,6 +176,14 @@ bool Solver::addClause_(vec<Lit>& ps)
         else if (value(ps[i]) != l_False && ps[i] != p)
             ps[j++] = p = ps[i];
     ps.shrink(i - j);
+
+    // proof output
+    if (output) {
+        if (ps.size() != oc.size()) {
+            outputPrintClause(ps);
+            outputPrintClauseDeleted(oc);
+        }
+    }
 
     if (ps.size() == 0)
         return ok = false;
@@ -211,6 +230,10 @@ void Solver::detachClause(CRef cr, bool strict){
 
 void Solver::removeClause(CRef cr) {
     Clause& c = ca[cr];
+    // proof print deleted clause
+    if (output) {
+        outputPrintClauseDeleted(c);
+    }
     detachClause(cr);
     // Don't leave pointers to free'd memory!
     if (locked(c)) vardata[var(c[0])].reason = CRef_Undef;
@@ -239,7 +262,14 @@ void Solver::cancelUntil(int level) {
         qhead = trail_lim[level];
         trail.shrink(trail.size() - trail_lim[level]);
         trail_lim.shrink(trail_lim.size() - level);
-    } }
+
+        if (external_propagator) {
+            assert(notify_assignment_index >= trail.size());
+            notify_assignment_index = trail.size();
+            notify_backtrack = true;
+        }
+    }
+}
 
 
 //=================================================================================================
@@ -249,6 +279,17 @@ void Solver::cancelUntil(int level) {
 Lit Solver::pickBranchLit()
 {
     Var next = var_Undef;
+
+    if (external_propagator) {
+        if (trail.size() < nVars()) {
+            while (int lit = external_propagator->cb_decide()) {
+                Lit l = intToLit(lit);
+                if (value(l) == l_Undef) {
+                    return l;
+                }
+            }
+        }
+    }
 
     // Random decision:
     if (drand(random_seed) < random_var_freq && !order_heap.empty()){
@@ -316,6 +357,7 @@ void Solver::analyze(CRef confl, vec<Lit>& out_learnt, int& out_btlevel)
             if (!seen[var(q)] && level(var(q)) > 0){
                 varBumpActivity(var(q));
                 seen[var(q)] = 1;
+                analyze_toclear.push(q);
                 if (level(var(q)) >= decisionLevel())
                     pathC++;
                 else
@@ -326,7 +368,7 @@ void Solver::analyze(CRef confl, vec<Lit>& out_learnt, int& out_btlevel)
         // Select next clause to look at:
         while (!seen[var(trail[index--])]);
         p     = trail[index+1];
-        confl = reason(var(p));
+        confl = reasonLazy(var(p));
         seen[var(p)] = 0;
         pathC--;
 
@@ -349,7 +391,7 @@ void Solver::analyze(CRef confl, vec<Lit>& out_learnt, int& out_btlevel)
             if (reason(x) == CRef_Undef)
                 out_learnt[j++] = out_learnt[i];
             else{
-                Clause& c = ca[reason(var(out_learnt[i]))];
+                Clause& c = ca[reasonLazy(var(out_learnt[i]))];
                 for (int k = 1; k < c.size(); k++)
                     if (!seen[var(c[k])] && level(var(c[k])) > 0){
                         out_learnt[j++] = out_learnt[i];
@@ -391,7 +433,7 @@ bool Solver::litRedundant(Lit p)
     assert(seen[var(p)] == seen_undef || seen[var(p)] == seen_source);
     assert(reason(var(p)) != CRef_Undef);
 
-    Clause*               c     = &ca[reason(var(p))];
+    Clause*               c     = &ca[reasonLazy(var(p))];
     vec<ShrinkStackElem>& stack = analyze_stack;
     stack.clear();
 
@@ -420,7 +462,7 @@ bool Solver::litRedundant(Lit p)
             stack.push(ShrinkStackElem(i, p));
             i  = 0;
             p  = l;
-            c  = &ca[reason(var(p))];
+            c  = &ca[reasonLazy(var(p))];
         }else{
             // Finished with current element 'p' and reason 'c':
             if (seen[var(p)] == seen_undef){
@@ -470,7 +512,19 @@ void Solver::analyzeFinal(Lit p, LSet& out_conflict)
                 assert(level(x) > 0);
                 out_conflict.insert(~trail[i]);
             }else{
-                Clause& c = ca[reason(x)];
+                CRef ref;
+                try {
+                    ref = reasonLazy(x);
+                } catch (std::tuple<int, Lit, CRef> t) {
+                    auto [level, lit, c] = t;
+                    assert(lit == trail[i]);
+                    ref = vardata[x].reason = c;
+                    if (ref == CRef_Undef) {
+                        assert(level == 0);
+                        continue;
+                    }
+                }
+                Clause& c = ca[ref];
                 for (int j = 1; j < c.size(); j++)
                     if (level(var(c[j])) > 0)
                         seen[var(c[j])] = 1;
@@ -606,6 +660,11 @@ void Solver::removeSatisfied(vec<CRef>& cs)
         if (satisfied(c))
             removeClause(cs[i]);
         else{
+            // proof keep original clause for output
+            if (output) {
+                oc.clear(); oc.growTo(c.size()); for (int i = 0; i < c.size(); i++) oc[i] = c[i];
+            }
+
             // Trim clause:
             assert(value(c[0]) == l_Undef && value(c[1]) == l_Undef);
             for (int k = 2; k < c.size(); k++)
@@ -613,6 +672,15 @@ void Solver::removeSatisfied(vec<CRef>& cs)
                     c[k--] = c[c.size()-1];
                     c.pop();
                 }
+
+            // proof output
+            if (output) {
+                if (c.size() != oc.size()) {
+                    outputPrintClause(c);
+                    outputPrintClauseDeleted(oc);
+                }
+            }
+
             cs[j++] = cs[i];
         }
     }
@@ -708,14 +776,34 @@ lbool Solver::search(int nof_conflicts)
     starts++;
 
     for (;;){
+    propagate:
         CRef confl = propagate();
+    analyze:
         if (confl != CRef_Undef){
             // CONFLICT
             conflicts++; conflictC++;
             if (decisionLevel() == 0) return l_False;
 
             learnt_clause.clear();
-            analyze(confl, learnt_clause, backtrack_level);
+            // A lazy reason that asserts at a lower level throws that level, its literal, and
+            // the clause, so the search backjumps and assigns the literal there.
+            try {
+                analyze(confl, learnt_clause, backtrack_level);
+            } catch (std::tuple<int, Lit, CRef> t) {
+                for (int i = 0; i < analyze_toclear.size(); i++) seen[var(analyze_toclear[i])] = 0;
+                auto [level, lit, c] = t;
+                cancelUntil(level);
+                uncheckedEnqueue(lit, c);
+                continue;
+            }
+
+            if (learner) {
+                for (int i = 0; i < learnt_clause.size(); i++) {
+                    learner->learn(LitToint(learnt_clause[i]));
+                }
+                learner->learn(0);
+            }
+
             cancelUntil(backtrack_level);
 
             if (learnt_clause.size() == 1){
@@ -726,6 +814,11 @@ lbool Solver::search(int nof_conflicts)
                 attachClause(cr);
                 claBumpActivity(ca[cr]);
                 uncheckedEnqueue(learnt_clause[0], cr);
+            }
+
+            // proof print learned clause
+            if (output) {
+                outputPrintClause(learnt_clause);
             }
 
             varDecayActivity();
@@ -759,13 +852,82 @@ lbool Solver::search(int nof_conflicts)
                 // Reduce the set of learnt clauses:
                 reduceDB();
 
+            if (external_propagator) {
+                // notify external propagator of backtrack and assignment
+                if (notify_backtrack) {
+                    external_propagator->notify_backtrack(decisionLevel());
+                    notify_backtrack = false;
+                }
+                if (notify_assignment_index < trail.size()) {
+                    std::vector<int> new_assignments; new_assignments.reserve(trail.size() - notify_assignment_index);
+                    while(notify_assignment_index < trail.size()) {
+                        new_assignments.push_back(LitToint(trail[notify_assignment_index++]));
+                    }
+                    external_propagator->notify_assignment(new_assignments);
+                }
+
+                // request external units 
+                while (true) {
+                    int lit = external_propagator->cb_propagate();
+                    if (lit == 0) { break; }
+                    Lit l = intToLit(lit);
+                    if (value(l) == l_True) {
+                        continue;
+                    }
+                    if (value(l) == l_False) {
+                        external_get_reason(l, add_tmp);
+                        bool prop = false;
+                        bool unsat = add_clause_solving(add_tmp, true, confl, prop);
+                        if (unsat) {
+                            return l_False;
+                        }
+                        if (prop) {
+                            goto propagate;
+                        }
+                        if (confl != CRef_Undef) {
+                            goto analyze;
+                        }
+                        assert(false);
+                    }
+                    assert(value(l) == l_Undef);
+                    uncheckedEnqueue(l, decisionLevel() == 0? CRef_Undef : CRef_External);
+                    notify_assignment_index++; external_propagator->notify_assignment({lit});
+                    goto propagate;
+                }
+
+                // request external clause
+                bool is_forgettable;
+                while (external_propagator->cb_has_external_clause(is_forgettable)) {
+                    add_tmp.clear();
+                    int lit;
+                    while (lit = external_propagator->cb_add_external_clause_lit()){
+                        add_tmp.push(intToLit(lit));
+                    }
+                    bool prop = false;
+                    bool unsat = add_clause_solving(add_tmp, is_forgettable, confl, prop);
+                    if (unsat) {
+                        return l_False;
+                    }
+                    if (prop) {
+                        goto propagate;
+                    }
+                    if (confl != CRef_Undef) {
+                        goto analyze;
+                    }
+                }
+            }
+
             Lit next = lit_Undef;
             while (decisionLevel() < assumptions.size()){
                 // Perform user provided assumption:
                 Lit p = assumptions[decisionLevel()];
                 if (value(p) == l_True){
-                    // Dummy decision level:
-                    newDecisionLevel();
+                    // remove true literals from assumptions until the next false literal, shifting the following ones
+                    int curr = decisionLevel(), next = curr + 1;
+                    while (next < assumptions.size() && value(assumptions[next]) == l_True) { next++; }
+                    while (next < assumptions.size()) { assumptions[curr++] = assumptions[next++]; }
+                    assumptions.shrink(next - curr);
+                    continue;
                 }else if (value(p) == l_False){
                     analyzeFinal(~p, conflict);
                     return l_False;
@@ -780,9 +942,20 @@ lbool Solver::search(int nof_conflicts)
                 decisions++;
                 next = pickBranchLit();
 
-                if (next == lit_Undef)
+                // next == lit_Undef <-> trail.size() == nVars() -> order_heap.empty()
+                assert(trail.size() <= nVars());
+                assert(next != lit_Undef || trail.size() == nVars());
+                assert(trail.size() < nVars() || next == lit_Undef);
+                assert(next != lit_Undef || order_heap.empty());
+
+                if (next == lit_Undef) {
+                    if (external_propagator && !external_propagator->cb_check_found_model(getCurrentModel())) {
+                        continue;
+                    }
+
                     // Model found:
                     return l_True;
+                }
             }
 
             // Increase decision level and enqueue 'next'
@@ -1025,7 +1198,7 @@ void Solver::relocAll(ClauseAllocator& to)
 
         // Note: it is not safe to call 'locked()' on a relocated clause. This is why we keep
         // 'dangling' reasons here. It is safe and does not hurt.
-        if (reason(v) != CRef_Undef && (ca[reason(v)].reloced() || locked(ca[reason(v)]))){
+        if (reason(v) != CRef_Undef && !isReasonLazy(v) && (ca[reason(v)].reloced() || locked(ca[reason(v)]))){
             assert(!isRemoved(reason(v)));
             ca.reloc(vardata[v].reason, to);
         }
@@ -1064,3 +1237,286 @@ void Solver::garbageCollect()
                ca.size()*ClauseAllocator::Unit_Size, to.size()*ClauseAllocator::Unit_Size);
     to.moveTo(ca);
 }
+
+
+/*===== IPASIR-UP BEGIN ==================================================*/
+
+std::vector<int> Solver::getCurrentModel() {
+    std::vector<int> res; res.reserve(nVars());
+    for (int i = 0; i < nVars(); i++) {
+        if (value(i) != Minisat::l_Undef) {
+            res.push_back(Minisat::LitToint(Minisat::mkLit(i, value(i) == Minisat::l_False)));
+        }
+    }
+    return res;
+}
+
+int Solver::calculate_lit_sort_index(Lit lit) {
+    return value(lit) == l_Undef ? 0 : value(lit) == l_False ? (INT_MAX - level(lit))
+                                                             : (INT_MIN + level(lit));
+}
+
+void Solver::sort_clause_solving(vec<Lit>& ps) {
+    sort(ps, [this](Lit a, Lit b) {
+        int la = calculate_lit_sort_index(a), lb = calculate_lit_sort_index(b);
+        return la == lb ? a < b : la < lb;
+    });
+}
+
+bool Solver::add_clause_solving(vec<Lit>& ps, bool forgettable, CRef& conflict, bool& propagate) {
+    // empty clause
+    if (ps.size() == 0) {
+        ipasirup_stats.unsat++;
+        return true;
+    }
+
+    // proof keep original clause for output
+    if (output) {
+        ps.copyTo(oc);
+    }
+
+    int i, j;
+
+    // sort by literal
+    sort(ps);
+    // remove duplicate
+    j = i = 0;
+    while (++i < ps.size())
+        if (!(ps[j] == ps[i]) && ++j != i)
+            ps[j] = ps[i];
+    ps.shrink(i - j - 1);
+    // find tautology
+    for (i = 0; i < ps.size() - 1; i++) {
+        if (ps[i] == ~ps[i+1]) {
+            ipasirup_stats.skipped++;
+            return false;
+        }
+    }
+    
+    // sort by level and assignment
+    // true(low level - high level) - unassigned - false(high level - low level)
+    sort_clause_solving(ps);
+
+    // remove 0-false literals
+    for (i = ps.size() - 1; i >= 0; --i) {
+        if (value(ps[i]) != l_False || level(ps[i]) != 0) {
+            break;
+        }
+    }
+    ps.shrink(ps.size() - 1 - i);
+
+    // empty
+    if (ps.size() == 0) {
+        ipasirup_stats.unsat++;
+        return true;
+    }
+
+    // contains 0-true literals
+    if (value(ps[0]) == l_True && level(ps[0]) == 0) {
+        ipasirup_stats.skipped++;
+        return false;
+    }
+
+    // proof output
+    if (output) {
+        if (ps.size() != oc.size()) {
+            outputPrintClause(ps);
+            outputPrintClauseDeleted(oc);
+        }
+    }
+
+    // unit
+    if (ps.size() == 1) {
+        ipasirup_stats.unit++;
+        cancelUntil(0);
+        uncheckedEnqueue(ps[0]);
+        propagate = true;
+        return false;
+    }
+
+    ipasirup_stats.watched++;
+
+    CRef cr = ca.alloc(ps, forgettable);
+    clauses.push(cr);
+    attachClause(cr);
+
+    Lit a = ps[0], b = ps[1];
+    if (value(a) == l_False) {
+        assert(value(b) == l_False);
+        ipasirup_stats.ff++;
+        if (level(a) == level(b)) {
+            assert(a < b);
+            ipasirup_stats.ff_conf++;
+            cancelUntil(level(a));
+            conflict = cr;
+            return false;
+        } else {
+            assert(level(a) > level(b));
+            ipasirup_stats.ff_prop++;
+            cancelUntil(level(b));
+            uncheckedEnqueue(a, cr);
+            propagate = true;
+            return false;
+        }
+    } else if (value(a) == l_Undef) {
+        if (value(b) == l_False) {
+            ipasirup_stats.uf++;
+            cancelUntil(level(b));
+            uncheckedEnqueue(a, cr);
+            propagate = true;
+            return false;
+        } else {
+            assert(value(b) == l_Undef);
+            assert(a < b);
+            ipasirup_stats.uu++;
+            return false;
+        }
+    } else {
+        assert(value(a) == l_True);
+        if (value(b) == l_False) {
+            ipasirup_stats.tf++;
+            if (level(a) > level(b)) {
+                ipasirup_stats.tf_prop++;
+                cancelUntil(level(b));
+                uncheckedEnqueue(a, cr);
+                propagate = true;
+                return false;
+            } else {
+                ipasirup_stats.tf_unprop++;
+                return false;
+            }
+        } else if (value(b) == l_Undef) {
+            ipasirup_stats.tu++;
+            return false;
+        } else {
+            assert(value(b) == l_True);
+            assert(level(a) < level(b) || (level(a) == level(b) && a < b));
+            ipasirup_stats.tt++;
+            return false;
+        }
+    }
+    assert(false);
+}
+
+void Solver::external_get_reason(Lit lit, vec<Lit>& ps) {
+    ps.clear();
+    int l = LitToint(lit);
+    while (int curr = external_propagator->cb_add_reason_clause_lit(l)) {
+        ps.push(intToLit(curr));
+    }
+}
+
+CRef Solver::reasonLazy(Var x) {
+    if (external_propagator) {
+        if (isReasonLazy(x)) {
+            assert(assigns[x] != l_Undef);
+            Lit l = mkLit(x, assigns[x] == l_False);
+            external_get_reason(l, add_tmp);
+            vardata[x].reason = add_clause_lazy(l, add_tmp);
+        }
+    }
+    return vardata[x].reason;
+}
+
+CRef Solver::add_clause_lazy(Lit lit, vec<Lit>& ps) {
+    // empty clause
+    if (ps.size() == 0) {
+        assert(false);
+    }
+
+    // proof keep original clause for output
+    if (output) {
+        ps.copyTo(oc);
+    }
+
+    int i, j;
+
+    // sort by literal
+    sort(ps);
+    // remove duplicate
+    j = i = 0;
+    while (++i < ps.size())
+        if (!(ps[j] == ps[i]) && ++j != i)
+            ps[j] = ps[i];
+    ps.shrink(i - j - 1);
+    // find tautology
+    for (i = 0; i < ps.size() - 1; i++) {
+        if (ps[i] == ~ps[i + 1]) {
+            assert(false);
+        }
+    }
+
+    // sort by level and assignment
+    // true(low level - high level) - unassigned - false(high level - low level)
+    sort_clause_solving(ps);
+
+    // remove 0-false literals
+    for (i = ps.size() - 1; i >= 0; --i) {
+        if (value(ps[i]) != l_False || level(ps[i]) != 0) {
+            break;
+        }
+    }
+    ps.shrink(ps.size() - 1 - i);
+
+    // empty
+    if (ps.size() == 0) {
+        assert(false);
+    }
+
+    // proof output
+    if (output) {
+        if (ps.size() != oc.size()) {
+            outputPrintClause(ps);
+            outputPrintClauseDeleted(oc);
+        }
+    }
+
+    // unit
+    if (ps.size() == 1) {
+        Lit a = ps[0];
+        assert(a == lit);
+        assert(value(a) == l_True);
+        throw std::tuple<int, Lit, CRef>(0, a, CRef_Undef);
+    }
+
+    Lit a = ps[0], b = ps[1];
+    assert(a == lit);
+    assert(value(a) == l_True);
+    assert(value(b) == l_False);
+    assert(level(a) >= level(b));
+
+    CRef cr = ca.alloc(ps, false);
+    clauses.push(cr);
+    attachClause(cr);
+
+    if (level(a) > level(b)) {
+        throw std::tuple<int, Lit, CRef>(level(b), a, cr);
+    }
+
+    return cr;
+}
+
+void Solver::connect_external_propagator(MiniSatUP::ExternalPropagator *external_propagator) {
+    this->external_propagator = external_propagator;
+    notify_assignment_index = 0;
+    notify_backtrack = false;
+
+    // notify existing assignments and levels?
+    assert(trail.size() == 0);
+    assert(decisionLevel() == 0);
+}
+
+void Solver::disconnect_external_propagator () {
+    this->external_propagator = nullptr;
+}
+
+void Solver::add_observed_var (int idx) {
+}
+
+void Solver::remove_observed_var (int idx) {
+}
+
+void Solver::reset_observed_vars () {
+}
+
+/*===== IPASIR-UP END ====================================================*/
