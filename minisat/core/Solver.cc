@@ -139,6 +139,7 @@ Var Solver::newVar(lbool upol, bool dvar)
     vardata  .insert(v, mkVarData(CRef_Undef, 0));
     activity .insert(v, rnd_init_act ? drand(random_seed) * 0.00001 : 0);
     seen     .insert(v, 0);
+    observed .insert(v, 0);
     polarity .insert(v, true);
     user_pol .insert(v, upol);
     decision .reserve(v);
@@ -269,6 +270,22 @@ void Solver::cancelUntil(int level) {
             assert(notify_assignment_index >= trail.size());
             notify_assignment_index = trail.size();
             notify_backtrack = true;
+
+            // The propagator forgets literals notified above the new level, so
+            // notify those that remain assigned again.
+            int i, j;
+            for (i = j = 0; i < notify_pending.size(); i++)
+                if (value(notify_pending[i]) == l_True)
+                    notify_pending[j++] = notify_pending[i];
+            notify_pending.shrink(i - j);
+            size_t k = 0;
+            for (auto& late : notify_late) {
+                if (late.second <= level)
+                    notify_late[k++] = late;
+                else if (value(late.first) == l_True)
+                    notify_pending.push(late.first);
+            }
+            notify_late.resize(k);
         }
     }
 }
@@ -866,13 +883,7 @@ lbool Solver::search(int nof_conflicts)
                     notify_backtrack = false;
                     notify_restart = false;
                 }
-                if (notify_assignment_index < trail.size()) {
-                    notify_buffer.clear();
-                    while(notify_assignment_index < trail.size()) {
-                        notify_buffer.push_back(LitToint(trail[notify_assignment_index++]));
-                    }
-                    external_propagator->notify_assignment(external_propagator->data, notify_buffer.data(), notify_buffer.size());
-                }
+                notify_assignments();
 
                 // request external units 
                 while (true) {
@@ -899,7 +910,10 @@ lbool Solver::search(int nof_conflicts)
                     }
                     assert(value(l) == l_Undef);
                     uncheckedEnqueue(l, decisionLevel() == 0? CRef_Undef : CRef_External);
-                    notify_assignment_index++; external_propagator->notify_assignment(external_propagator->data, &lit, 1);
+                    notify_assignment_index++;
+                    if (observed[var(l)]) {
+                        external_propagator->notify_assignment(external_propagator->data, &lit, 1);
+                    }
                     goto propagate;
                 }
 
@@ -1254,9 +1268,9 @@ void Solver::garbageCollect()
 /*===== IPASIR-UP BEGIN ==================================================*/
 
 std::vector<int> Solver::getCurrentModel() {
-    std::vector<int> res; res.reserve(nVars());
+    std::vector<int> res;
     for (int i = 0; i < nVars(); i++) {
-        if (value(i) != Minisat::l_Undef) {
+        if (observed[i] && value(i) != Minisat::l_Undef) {
             res.push_back(Minisat::LitToint(Minisat::mkLit(i, value(i) == Minisat::l_False)));
         }
     }
@@ -1519,23 +1533,77 @@ void Solver::connect_external_propagator(CExternalPropagator external_propagator
     notify_assignment_index = 0;
     notify_backtrack = false;
     notify_restart = false;
+    notify_pending.clear();
+    notify_late.clear();
 
-    // notify existing assignments and levels?
-    assert(trail.size() == 0);
+    // Root-level assignments of observed variables are notified with the trail.
     assert(decisionLevel() == 0);
 }
 
 void Solver::disconnect_external_propagator () {
     this->external_propagator = nullptr;
+    reset_observed_vars();
+}
+
+void Solver::notify_assignments () {
+    notify_buffer.clear();
+    for (int i = 0; i < notify_pending.size(); i++) {
+        Lit l = notify_pending[i];
+        assert(value(l) == l_True);
+        notify_buffer.push_back(LitToint(l));
+        if (level(var(l)) < decisionLevel())
+            notify_late.emplace_back(l, decisionLevel());
+    }
+    notify_pending.clear();
+    while (notify_assignment_index < trail.size()) {
+        Lit l = trail[notify_assignment_index++];
+        if (observed[var(l)])
+            notify_buffer.push_back(LitToint(l));
+    }
+    if (!notify_buffer.empty())
+        external_propagator->notify_assignment(external_propagator->data, notify_buffer.data(), notify_buffer.size());
 }
 
 void Solver::add_observed_var (int idx) {
+    Var v = intToVar(idx);
+    assert(v < nVars());
+    if (observed[v]) return;
+    observed[v] = 1;
+    if (value(v) == l_Undef) return;
+
+    // An assigned literal at or after the notification index is notified with
+    // the trail. Otherwise, it is notified out of trail order.
+    Lit l = mkLit(v, value(v) == l_False);
+    int lvl = level(v);
+    int begin = lvl == 0 ? 0 : trail_lim[lvl - 1];
+    int end = lvl == decisionLevel() ? trail.size() : trail_lim[lvl];
+    if (notify_assignment_index <= begin) return;
+    for (int i = notify_assignment_index; i < end; i++)
+        if (trail[i] == l) return;
+    notify_pending.push(l);
 }
 
 void Solver::remove_observed_var (int idx) {
+    Var v = intToVar(idx);
+    if (v >= nVars() || !observed[v]) return;
+    observed[v] = 0;
+    int i, j;
+    for (i = j = 0; i < notify_pending.size(); i++)
+        if (var(notify_pending[i]) != v)
+            notify_pending[j++] = notify_pending[i];
+    notify_pending.shrink(i - j);
+    size_t k = 0;
+    for (auto& late : notify_late)
+        if (var(late.first) != v)
+            notify_late[k++] = late;
+    notify_late.resize(k);
 }
 
 void Solver::reset_observed_vars () {
+    for (Var v = 0; v < nVars(); v++)
+        observed[v] = 0;
+    notify_pending.clear();
+    notify_late.clear();
 }
 
 /*===== IPASIR-UP END ====================================================*/

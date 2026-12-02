@@ -356,6 +356,10 @@ private:
     bool notify_backtrack = false;
     bool notify_restart = false;
     std::vector<int> notify_buffer;
+    VMap<char> observed;                      // Whether the propagator observes a variable.
+    vec<Lit> notify_pending;                  // Observed literals to notify outside of trail order.
+    std::vector<std::pair<Lit, int>> notify_late; // Literals notified above their level, and that level.
+    void notify_assignments();                // Notify the propagator of all unnotified observed literals.
 private:
     std::vector<int> getCurrentModel();
     void external_get_reason(Lit lit, vec<Lit>& ps);

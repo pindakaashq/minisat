@@ -293,6 +293,8 @@ int main(int argc, char** argv) {
     s.maxVar(max_var);
     Propagator p(max_var);
     s.connect_external_propagator(c_propagator(&p));
+    for (int v = 1; v <= max_var; v++)
+        s.add_observed_var(v);
 
     // open output proof file
     s.output = (argc >= 3) ? fopen(argv[2], "wb") : NULL;
