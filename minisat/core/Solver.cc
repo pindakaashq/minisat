@@ -547,6 +547,7 @@ void Solver::analyzeFinal(Lit p, LSet& out_conflict)
                     ref = vardata[x].reason = c;
                     if (ref == CRef_Undef) {
                         assert(level == 0);
+                        seen[x] = 0;
                         continue;
                     }
                 }
