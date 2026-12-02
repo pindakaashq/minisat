@@ -192,7 +192,9 @@ bool Solver::addClause_(vec<Lit>& ps)
         return ok = false;
     else if (ps.size() == 1){
         uncheckedEnqueue(ps[0]);
-        return ok = (propagate() == CRef_Undef);
+        ok = (propagate() == CRef_Undef);
+        if (ok) notify_fixed();
+        return ok;
     }else{
         CRef cr = ca.alloc(ps, false);
         clauses.push(cr);
@@ -884,6 +886,8 @@ lbool Solver::search(int nof_conflicts)
                 // Reduce the set of learnt clauses:
                 reduceDB();
 
+            notify_fixed();
+
             if (external_propagator) {
                 // notify external propagator of backtrack and assignment
                 if (notify_backtrack) {
@@ -1101,6 +1105,7 @@ lbool Solver::solve_()
         ok = false;
 
     cancelUntil(0);
+    if (ok) notify_fixed();
     return status;
 }
 
@@ -1573,6 +1578,13 @@ void Solver::connect_external_propagator(CExternalPropagator external_propagator
 void Solver::disconnect_external_propagator () {
     this->external_propagator = nullptr;
     reset_observed_vars();
+}
+
+void Solver::notify_fixed () {
+    if (!fixed_callback) return;
+    int end = decisionLevel() == 0 ? trail.size() : trail_lim[0];
+    while (fixed_notify_index < end)
+        fixed_callback(fixed_state, LitToint(trail[fixed_notify_index++]));
 }
 
 void Solver::force_backtrack (size_t new_level) {

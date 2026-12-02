@@ -439,6 +439,10 @@ protected:
     int learn_max_length = 0;
     void (*learn_callback)(void* state, int* clause) = nullptr;
     std::vector<int> learn_buffer;
+    void* fixed_state = nullptr;
+    void (*fixed_callback)(void* state, int lit) = nullptr;
+    int fixed_notify_index = 0;               // Root trail position up to which the listener knows.
+    void notify_fixed();                      // Notify the listener of new root-level assignments.
 public:
     // Passing a null 'terminate' disconnects the callback.
     void set_terminate(void* state, int (*terminate)(void* state)) {
@@ -446,6 +450,11 @@ public:
     // Passing a null 'learn' disconnects the callback.
     void set_learn(void* state, int max_length, void (*learn)(void* state, int* clause)) {
         learn_state = state; learn_max_length = max_length; learn_callback = learn; }
+    // Passing a null 'fixed' disconnects the listener. Earlier root-level
+    // assignments are not notified.
+    void set_fixed_listener(void* state, void (*fixed)(void* state, int lit)) {
+        fixed_state = state; fixed_callback = fixed;
+        fixed_notify_index = decisionLevel() == 0 ? trail.size() : trail_lim[0]; }
 };
 
 

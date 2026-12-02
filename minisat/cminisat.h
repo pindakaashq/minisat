@@ -65,6 +65,17 @@ void cminisat_reset_observed_vars (CMiniSat *);
 bool cminisat_is_decision (CMiniSat *, int lit);
 void cminisat_force_backtrack (CMiniSat *, size_t new_level);
 
+struct _CFixedAssignmentListener {
+  void *data;
+  void (*notify_fixed_assignment) (void *data, int lit);
+};
+typedef struct _CFixedAssignmentListener CFixedAssignmentListener;
+
+// The listener is notified of root-level assignments found after it connects.
+void cminisat_connect_fixed_listener (CMiniSat *,
+                                      CFixedAssignmentListener listener);
+void cminisat_disconnect_fixed_listener (CMiniSat *);
+
 /*------------------------------------------------------------------------*/
 #ifdef __cplusplus
 }
