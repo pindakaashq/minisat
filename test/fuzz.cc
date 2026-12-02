@@ -108,7 +108,7 @@ public:
     }
 };
 
-class Propagator : public MiniSatUP::ExternalPropagator {
+class Propagator {
 public:
     size_t var_cnt;
     std::deque<std::vector<int>> clauses;
@@ -139,16 +139,16 @@ public:
     }
 
 public:
-    virtual void notify_assignment(const std::vector<int>& lits) override {
+    void notify_assignment(const std::vector<int>& lits) {
         assignments.insert(assignments.end(), lits.begin(), lits.end());
         for(int lit : lits) {
             assignment_level_map.emplace(lit, assignment_level.size());
         }
     }
-    virtual void notify_new_decision_level() override {
+    void notify_new_decision_level() {
         assignment_level.push_back(assignments.size());
     }
-    virtual void notify_backtrack(size_t new_level) override {
+    void notify_backtrack(size_t new_level) {
         assert(new_level < assignment_level.size());
         assert(lit_explaining == 0);
         for (size_t index = assignment_level[new_level]; index < assignments.size(); ++index) {
@@ -162,13 +162,13 @@ public:
         assignment_level.resize(new_level);
     }
 
-    virtual bool cb_check_found_model(const std::vector<int>& model) override {
+    bool cb_check_found_model(const std::vector<int>& model) {
         assert(check_model_assignments(model));
         return clauses.empty();
     }
 
-    virtual int cb_decide() { return 0; };
-    virtual int cb_propagate() {
+    int cb_decide() { return 0; };
+    int cb_propagate() {
         if (clauses.empty()) {
             return 0;
         }
@@ -198,7 +198,7 @@ public:
         return 0;
     };
 
-    virtual int cb_add_reason_clause_lit(int propagated_lit) {
+    int cb_add_reason_clause_lit(int propagated_lit) {
         if (lit_explaining != propagated_lit) {
             assert(lit_explaining == 0);
             lit_explaining = propagated_lit;
@@ -217,7 +217,7 @@ public:
         }
     };
 
-    virtual bool cb_has_external_clause(bool& is_forgettable) override {
+    bool cb_has_external_clause(bool& is_forgettable) {
         if (clauses.empty()) {
             return false;
         }
@@ -231,7 +231,7 @@ public:
         is_forgettable = true;
         return true;
     }
-    virtual int cb_add_external_clause_lit() override {
+    int cb_add_external_clause_lit() {
         if (current_index >= current.size()) {
             current.clear();
             current_index = 0;
@@ -241,6 +241,27 @@ public:
         }
     }
 };
+
+// Adapts 'Propagator' to the C interface of the solver.
+CExternalPropagator c_propagator(Propagator* p) {
+    CExternalPropagator c;
+    c.data = p;
+    c.is_lazy = false;
+    c.are_reasons_forgettable = false;
+    c.notify_assignment = [](void* d, const int* lits, size_t size) {
+        static_cast<Propagator*>(d)->notify_assignment(std::vector<int>(lits, lits + size)); };
+    c.notify_new_decision_level = [](void* d) { static_cast<Propagator*>(d)->notify_new_decision_level(); };
+    c.notify_backtrack = [](void* d, size_t new_level, bool) { static_cast<Propagator*>(d)->notify_backtrack(new_level); };
+    c.check_found_model = [](void* d, const int* model, size_t size) {
+        return static_cast<Propagator*>(d)->cb_check_found_model(std::vector<int>(model, model + size)); };
+    c.decide = [](void* d) { return static_cast<Propagator*>(d)->cb_decide(); };
+    c.propagate = [](void* d) { return static_cast<Propagator*>(d)->cb_propagate(); };
+    c.add_reason_clause_lit = [](void* d, int lit) { return static_cast<Propagator*>(d)->cb_add_reason_clause_lit(lit); };
+    c.has_external_clause = [](void* d, bool* is_forgettable) {
+        return static_cast<Propagator*>(d)->cb_has_external_clause(*is_forgettable); };
+    c.add_external_clause_lit = [](void* d) { return static_cast<Propagator*>(d)->cb_add_external_clause_lit(); };
+    return c;
+}
 
 bool check_model(const std::vector<std::vector<int>>& clauses, const std::unordered_set<int>& model) {
     for (const auto& clause : clauses) {
@@ -271,7 +292,7 @@ int main(int argc, char** argv) {
     Solver s;
     s.maxVar(max_var);
     Propagator p(max_var);
-    s.connect_external_propagator(&p);
+    s.connect_external_propagator(c_propagator(&p));
 
     // open output proof file
     s.output = (argc >= 3) ? fopen(argv[2], "wb") : NULL;

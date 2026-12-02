@@ -28,7 +28,9 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 #include "minisat/utils/Options.h"
 #include "minisat/core/SolverTypes.h"
 
-#include "minisat/minisatup.h"
+#include <vector>
+
+#include "minisat/cminisat.h"
 
 
 namespace Minisat {
@@ -346,10 +348,14 @@ public:
 private:
     static constexpr CRef CRef_External = CRef_Undef - 1;
 protected:
-    MiniSatUP::ExternalPropagator *external_propagator = nullptr;
+    // Points to 'external_propagator_storage' while a propagator is connected.
+    CExternalPropagator *external_propagator = nullptr;
 private:
+    CExternalPropagator external_propagator_storage;
     int notify_assignment_index = 0;
     bool notify_backtrack = false;
+    bool notify_restart = false;
+    std::vector<int> notify_buffer;
 private:
     std::vector<int> getCurrentModel();
     void external_get_reason(Lit lit, vec<Lit>& ps);
@@ -368,7 +374,7 @@ public:
     //   require (VALID)
     //   ensure (VALID)
     //
-    void connect_external_propagator(MiniSatUP::ExternalPropagator *external_propagator);
+    void connect_external_propagator(CExternalPropagator external_propagator);
     void disconnect_external_propagator ();
 
     // Mark a variable as relevant to the external propagator. Notifications,
@@ -417,13 +423,22 @@ public:
 
     // ====== END IPASIR-UP ==================================================
 
-    // CaDiCal interface
+    // IPASIR callbacks
 protected:
-    MiniSatUP::Terminator* terminator = nullptr;
-    MiniSatUP::Learner* learner = nullptr;
+    void* terminate_state = nullptr;
+    int (*terminate_callback)(void* state) = nullptr;
+    mutable bool terminate_requested = false; // Whether the callback stopped the current solve.
+    void* learn_state = nullptr;
+    int learn_max_length = 0;
+    void (*learn_callback)(void* state, int* clause) = nullptr;
+    std::vector<int> learn_buffer;
 public:
-    void connect_terminator(MiniSatUP::Terminator* terminator) { this->terminator = terminator; }
-    void connect_learner(MiniSatUP::Learner* learner) { this->learner = learner; }
+    // Passing a null 'terminate' disconnects the callback.
+    void set_terminate(void* state, int (*terminate)(void* state)) {
+        terminate_state = state; terminate_callback = terminate; }
+    // Passing a null 'learn' disconnects the callback.
+    void set_learn(void* state, int max_length, void (*learn)(void* state, int* clause)) {
+        learn_state = state; learn_max_length = max_length; learn_callback = learn; }
 };
 
 
@@ -481,7 +496,7 @@ inline void     Solver::newDecisionLevel()                      {
     if (external_propagator) {
         assert(notify_backtrack == false);
         assert(notify_assignment_index == trail.size());
-        external_propagator->notify_new_decision_level();
+        external_propagator->notify_new_decision_level(external_propagator->data);
     }
 }
 
@@ -512,8 +527,10 @@ inline void     Solver::interrupt(){ asynch_interrupt = true; }
 inline void     Solver::clearInterrupt(){ asynch_interrupt = false; }
 inline void     Solver::budgetOff(){ conflict_budget = propagation_budget = -1; }
 inline bool     Solver::withinBudget() const {
-    return !asynch_interrupt &&
-           (terminator == nullptr || !terminator->terminate()) &&
+    // The callback may ask to stop only once, so the request is kept.
+    if (!terminate_requested && terminate_callback != nullptr && terminate_callback(terminate_state))
+        terminate_requested = true;
+    return !asynch_interrupt && !terminate_requested &&
            (conflict_budget    < 0 || conflicts < (uint64_t)conflict_budget) &&
            (propagation_budget < 0 || propagations < (uint64_t)propagation_budget); }
 

@@ -79,7 +79,7 @@ set(MINISATUP_LIB_SOURCES
     minisat/utils/Options.cc
     minisat/utils/System.cc
     minisat/core/Solver.cc
-    minisat/minisatup.cc)
+    minisat/cminisat.cc)
 add_library(minisatup-lib-static STATIC ${MINISATUP_LIB_SOURCES})
 set_target_properties(minisatup-lib-static PROPERTIES OUTPUT_NAME "minisatup")
 

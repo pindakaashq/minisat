@@ -284,7 +284,7 @@ Lit Solver::pickBranchLit()
 
     if (external_propagator) {
         if (trail.size() < nVars()) {
-            while (int lit = external_propagator->cb_decide()) {
+            while (int lit = external_propagator->decide(external_propagator->data)) {
                 Lit l = intToLit(lit);
                 if (value(l) == l_Undef) {
                     return l;
@@ -799,11 +799,13 @@ lbool Solver::search(int nof_conflicts)
                 continue;
             }
 
-            if (learner) {
+            if (learn_callback && learnt_clause.size() <= learn_max_length) {
+                learn_buffer.clear();
                 for (int i = 0; i < learnt_clause.size(); i++) {
-                    learner->learn(LitToint(learnt_clause[i]));
+                    learn_buffer.push_back(LitToint(learnt_clause[i]));
                 }
-                learner->learn(0);
+                learn_buffer.push_back(0);
+                learn_callback(learn_state, learn_buffer.data());
             }
 
             cancelUntil(backtrack_level);
@@ -844,6 +846,9 @@ lbool Solver::search(int nof_conflicts)
                 // Reached bound on number of conflicts:
                 progress_estimate = progressEstimate();
                 cancelUntil(0);
+                if (external_propagator && notify_backtrack && withinBudget()) {
+                    notify_restart = true;
+                }
                 return l_Undef; }
 
             // Simplify the set of problem clauses:
@@ -857,20 +862,21 @@ lbool Solver::search(int nof_conflicts)
             if (external_propagator) {
                 // notify external propagator of backtrack and assignment
                 if (notify_backtrack) {
-                    external_propagator->notify_backtrack(decisionLevel());
+                    external_propagator->notify_backtrack(external_propagator->data, decisionLevel(), notify_restart);
                     notify_backtrack = false;
+                    notify_restart = false;
                 }
                 if (notify_assignment_index < trail.size()) {
-                    std::vector<int> new_assignments; new_assignments.reserve(trail.size() - notify_assignment_index);
+                    notify_buffer.clear();
                     while(notify_assignment_index < trail.size()) {
-                        new_assignments.push_back(LitToint(trail[notify_assignment_index++]));
+                        notify_buffer.push_back(LitToint(trail[notify_assignment_index++]));
                     }
-                    external_propagator->notify_assignment(new_assignments);
+                    external_propagator->notify_assignment(external_propagator->data, notify_buffer.data(), notify_buffer.size());
                 }
 
                 // request external units 
                 while (true) {
-                    int lit = external_propagator->cb_propagate();
+                    int lit = external_propagator->propagate(external_propagator->data);
                     if (lit == 0) { break; }
                     Lit l = intToLit(lit);
                     if (value(l) == l_True) {
@@ -893,16 +899,16 @@ lbool Solver::search(int nof_conflicts)
                     }
                     assert(value(l) == l_Undef);
                     uncheckedEnqueue(l, decisionLevel() == 0? CRef_Undef : CRef_External);
-                    notify_assignment_index++; external_propagator->notify_assignment({lit});
+                    notify_assignment_index++; external_propagator->notify_assignment(external_propagator->data, &lit, 1);
                     goto propagate;
                 }
 
                 // request external clause
                 bool is_forgettable;
-                while (external_propagator->cb_has_external_clause(is_forgettable)) {
+                while (external_propagator->has_external_clause(external_propagator->data, &is_forgettable)) {
                     add_tmp.clear();
                     int lit;
-                    while ((lit = external_propagator->cb_add_external_clause_lit())){
+                    while ((lit = external_propagator->add_external_clause_lit(external_propagator->data))){
                         add_tmp.push(intToLit(lit));
                     }
                     bool prop = false;
@@ -951,8 +957,11 @@ lbool Solver::search(int nof_conflicts)
                 assert(next != lit_Undef || order_heap.empty());
 
                 if (next == lit_Undef) {
-                    if (external_propagator && !external_propagator->cb_check_found_model(getCurrentModel())) {
-                        continue;
+                    if (external_propagator) {
+                        std::vector<int> model = getCurrentModel();
+                        if (!external_propagator->check_found_model(external_propagator->data, model.data(), model.size())) {
+                            continue;
+                        }
                     }
 
                     // Model found:
@@ -1015,6 +1024,7 @@ lbool Solver::solve_()
 {
     model.clear();
     conflict.clear();
+    terminate_requested = false;
     if (!ok) return l_False;
 
     solves++;
@@ -1403,7 +1413,7 @@ bool Solver::add_clause_solving(vec<Lit>& ps, bool forgettable, CRef& conflict, 
 void Solver::external_get_reason(Lit lit, vec<Lit>& ps) {
     ps.clear();
     int l = LitToint(lit);
-    while (int curr = external_propagator->cb_add_reason_clause_lit(l)) {
+    while (int curr = external_propagator->add_reason_clause_lit(external_propagator->data, l)) {
         ps.push(intToLit(curr));
     }
 }
@@ -1498,10 +1508,17 @@ CRef Solver::add_clause_lazy(Lit lit, vec<Lit>& ps) {
     return cr;
 }
 
-void Solver::connect_external_propagator(MiniSatUP::ExternalPropagator *external_propagator) {
-    this->external_propagator = external_propagator;
+bool Solver::is_decision (int lit) {
+    Var v = intToVar(lit);
+    return vardata[v].reason == CRef_Undef && level(v) > 0;
+}
+
+void Solver::connect_external_propagator(CExternalPropagator external_propagator) {
+    external_propagator_storage = external_propagator;
+    this->external_propagator = &external_propagator_storage;
     notify_assignment_index = 0;
     notify_backtrack = false;
+    notify_restart = false;
 
     // notify existing assignments and levels?
     assert(trail.size() == 0);
