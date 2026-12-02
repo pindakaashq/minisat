@@ -1,4 +1,4 @@
-#include "minisat/utils/ParseUtils.h"
+#include "minisat/utils/StreamBuffer.h"
 #include "minisat/core/Solver.h"
 
 #include <vector>

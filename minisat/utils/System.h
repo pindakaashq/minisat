@@ -21,7 +21,8 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 #ifndef Minisat_System_h
 #define Minisat_System_h
 
-#if defined(__linux__)
+// musl does not provide this glibc header.
+#if defined(__linux__) && __has_include(<fpu_control.h>)
 #include <fpu_control.h>
 #endif
 
