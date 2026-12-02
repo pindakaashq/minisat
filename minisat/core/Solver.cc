@@ -994,6 +994,10 @@ lbool Solver::search(int nof_conflicts)
                             model_rejected = true;
                             continue;
                         }
+                        // The propagator can declare variables, which the model must assign.
+                        if (trail.size() < nVars()) {
+                            continue;
+                        }
                     }
 
                     // Model found:
