@@ -35,6 +35,7 @@ int cminisat_declare_one_more_variable (CMiniSat *);
 int cminisat_declare_more_variables (CMiniSat *, int number_of_vars);
 
 void cminisat_phase (CMiniSat *, int lit);
+void cminisat_unphase (CMiniSat *, int lit);
 
 /*------------------------------------------------------------------------*/
 
@@ -62,6 +63,7 @@ void cminisat_add_observed_var (CMiniSat *, int var);
 void cminisat_remove_observed_var (CMiniSat *, int var);
 void cminisat_reset_observed_vars (CMiniSat *);
 bool cminisat_is_decision (CMiniSat *, int lit);
+void cminisat_force_backtrack (CMiniSat *, size_t new_level);
 
 /*------------------------------------------------------------------------*/
 #ifdef __cplusplus

@@ -301,7 +301,14 @@ Lit Solver::pickBranchLit()
 
     if (external_propagator) {
         if (trail.size() < nVars()) {
-            while (int lit = external_propagator->decide(external_propagator->data)) {
+            in_decide = true;
+            int lit = external_propagator->decide(external_propagator->data);
+            in_decide = false;
+            if (forced_backtrack_level >= 0) {
+                return lit_Undef;
+            }
+            // An assigned or unknown literal leaves the decision to the solver.
+            if (lit != 0 && intToVar(lit) < nVars()) {
                 Lit l = intToLit(lit);
                 if (value(l) == l_Undef) {
                     return l;
@@ -964,6 +971,12 @@ lbool Solver::search(int nof_conflicts)
                 decisions++;
                 next = pickBranchLit();
 
+                if (forced_backtrack_level >= 0) {
+                    cancelUntil(forced_backtrack_level);
+                    forced_backtrack_level = -1;
+                    continue;
+                }
+
                 // next == lit_Undef <-> trail.size() == nVars() -> order_heap.empty()
                 assert(trail.size() <= nVars());
                 assert(next != lit_Undef || trail.size() == nVars());
@@ -1524,7 +1537,7 @@ CRef Solver::add_clause_lazy(Lit lit, vec<Lit>& ps) {
 
 bool Solver::is_decision (int lit) {
     Var v = intToVar(lit);
-    return vardata[v].reason == CRef_Undef && level(v) > 0;
+    return v < nVars() && value(v) != l_Undef && vardata[v].reason == CRef_Undef && level(v) > 0;
 }
 
 void Solver::connect_external_propagator(CExternalPropagator external_propagator) {
@@ -1543,6 +1556,11 @@ void Solver::connect_external_propagator(CExternalPropagator external_propagator
 void Solver::disconnect_external_propagator () {
     this->external_propagator = nullptr;
     reset_observed_vars();
+}
+
+void Solver::force_backtrack (size_t new_level) {
+    if (in_decide && new_level < (size_t)decisionLevel())
+        forced_backtrack_level = (int)new_level;
 }
 
 void Solver::notify_assignments () {

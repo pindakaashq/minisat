@@ -63,6 +63,10 @@ public:
         ensureVar(intToVar(lit));
         setPolarity(intToVar(lit), lit < 0 ? l_True : l_False);
     }
+    void unphase(int lit) {
+        ensureVar(intToVar(lit));
+        setPolarity(intToVar(lit), l_Undef);
+    }
 };
 
 } // namespace Minisat
@@ -103,6 +107,7 @@ int cminisat_declare_more_variables (CMiniSat *slv, int number_of_vars) {
 }
 
 void cminisat_phase (CMiniSat *slv, int lit) { slv->phase(lit); }
+void cminisat_unphase (CMiniSat *slv, int lit) { slv->unphase(lit); }
 
 void cminisat_connect_external_propagator (CMiniSat *slv,
                                            CExternalPropagator prop) {
@@ -116,5 +121,6 @@ void cminisat_add_observed_var (CMiniSat *slv, int var) { slv->add_observed_var(
 void cminisat_remove_observed_var (CMiniSat *slv, int var) { slv->remove_observed_var(var); }
 void cminisat_reset_observed_vars (CMiniSat *slv) { slv->reset_observed_vars(); }
 bool cminisat_is_decision (CMiniSat *slv, int lit) { return slv->is_decision(lit); }
+void cminisat_force_backtrack (CMiniSat *slv, size_t new_level) { slv->force_backtrack(new_level); }
 
 } // extern "C"

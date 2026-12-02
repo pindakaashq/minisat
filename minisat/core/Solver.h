@@ -360,6 +360,8 @@ private:
     vec<Lit> notify_pending;                  // Observed literals to notify outside of trail order.
     std::vector<std::pair<Lit, int>> notify_late; // Literals notified above their level, and that level.
     void notify_assignments();                // Notify the propagator of all unnotified observed literals.
+    bool in_decide = false;                   // Whether the propagator's 'decide' callback is running.
+    int forced_backtrack_level = -1;          // Level requested by 'force_backtrack', or -1.
 private:
     std::vector<int> getCurrentModel();
     void external_get_reason(Lit lit, vec<Lit>& ps);
