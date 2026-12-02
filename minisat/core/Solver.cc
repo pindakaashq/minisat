@@ -300,7 +300,7 @@ Lit Solver::pickBranchLit()
     Var next = var_Undef;
 
     if (external_propagator) {
-        if (trail.size() < nVars()) {
+        if (!external_propagator->is_lazy && trail.size() < nVars()) {
             in_decide = true;
             int lit = external_propagator->decide(external_propagator->data);
             in_decide = false;
@@ -886,14 +886,15 @@ lbool Solver::search(int nof_conflicts)
             if (external_propagator) {
                 // notify external propagator of backtrack and assignment
                 if (notify_backtrack) {
-                    external_propagator->notify_backtrack(external_propagator->data, decisionLevel(), notify_restart);
+                    if (!external_propagator->is_lazy)
+                        external_propagator->notify_backtrack(external_propagator->data, decisionLevel(), notify_restart);
                     notify_backtrack = false;
                     notify_restart = false;
                 }
                 notify_assignments();
 
-                // request external units 
-                while (true) {
+                // Request external units. A lazy propagator only checks models.
+                while (!external_propagator->is_lazy) {
                     int lit = external_propagator->propagate(external_propagator->data);
                     if (lit == 0) { break; }
                     Lit l = intToLit(lit);
@@ -903,7 +904,7 @@ lbool Solver::search(int nof_conflicts)
                     if (value(l) == l_False) {
                         external_get_reason(l, add_tmp);
                         bool prop = false;
-                        bool unsat = add_clause_solving(add_tmp, true, confl, prop);
+                        bool unsat = add_clause_solving(add_tmp, external_propagator->are_reasons_forgettable, confl, prop);
                         if (unsat) {
                             return l_False;
                         }
@@ -924,9 +925,10 @@ lbool Solver::search(int nof_conflicts)
                     goto propagate;
                 }
 
-                // request external clause
+                // Request external clauses. A lazy propagator only adds them after it rejects a model.
                 bool is_forgettable;
-                while (external_propagator->has_external_clause(external_propagator->data, &is_forgettable)) {
+                while ((!external_propagator->is_lazy || model_rejected) &&
+                       external_propagator->has_external_clause(external_propagator->data, &is_forgettable)) {
                     add_tmp.clear();
                     int lit;
                     while ((lit = external_propagator->add_external_clause_lit(external_propagator->data))){
@@ -944,6 +946,7 @@ lbool Solver::search(int nof_conflicts)
                         goto analyze;
                     }
                 }
+                model_rejected = false;
             }
 
             Lit next = lit_Undef;
@@ -987,6 +990,7 @@ lbool Solver::search(int nof_conflicts)
                     if (external_propagator) {
                         std::vector<int> model = getCurrentModel();
                         if (!external_propagator->check_found_model(external_propagator->data, model.data(), model.size())) {
+                            model_rejected = true;
                             continue;
                         }
                     }
@@ -1309,9 +1313,11 @@ bool Solver::add_clause_solving(vec<Lit>& ps, bool forgettable, CRef& conflict, 
         return true;
     }
 
-    // proof keep original clause for output
+    // proof keep original clause for output, and add it: the propagator can
+    // provide the same input clause again after the solver deletes it
     if (output) {
         ps.copyTo(oc);
+        outputPrintClause(oc);
     }
 
     int i, j;
@@ -1376,8 +1382,9 @@ bool Solver::add_clause_solving(vec<Lit>& ps, bool forgettable, CRef& conflict, 
     ipasirup_stats.watched++;
 
     CRef cr = ca.alloc(ps, forgettable);
-    clauses.push(cr);
+    (forgettable ? learnts : clauses).push(cr);
     attachClause(cr);
+    if (forgettable) claBumpActivity(ca[cr]);
 
     Lit a = ps[0], b = ps[1];
     if (value(a) == l_False) {
@@ -1463,9 +1470,11 @@ CRef Solver::add_clause_lazy(Lit lit, vec<Lit>& ps) {
         assert(false);
     }
 
-    // proof keep original clause for output
+    // proof keep original clause for output, and add it: the propagator can
+    // provide the same input clause again after the solver deletes it
     if (output) {
         ps.copyTo(oc);
+        outputPrintClause(oc);
     }
 
     int i, j;
@@ -1524,9 +1533,11 @@ CRef Solver::add_clause_lazy(Lit lit, vec<Lit>& ps) {
     assert(value(b) == l_False);
     assert(level(a) >= level(b));
 
-    CRef cr = ca.alloc(ps, false);
-    clauses.push(cr);
+    bool forgettable = external_propagator->are_reasons_forgettable;
+    CRef cr = ca.alloc(ps, forgettable);
+    (forgettable ? learnts : clauses).push(cr);
     attachClause(cr);
+    if (forgettable) claBumpActivity(ca[cr]);
 
     if (level(a) > level(b)) {
         throw std::tuple<int, Lit, CRef>(level(b), a, cr);
@@ -1546,6 +1557,7 @@ void Solver::connect_external_propagator(CExternalPropagator external_propagator
     notify_assignment_index = 0;
     notify_backtrack = false;
     notify_restart = false;
+    model_rejected = false;
     notify_pending.clear();
     notify_late.clear();
 
@@ -1573,6 +1585,10 @@ void Solver::notify_assignments () {
             notify_late.emplace_back(l, decisionLevel());
     }
     notify_pending.clear();
+    if (external_propagator->is_lazy) {
+        notify_assignment_index = trail.size();
+        return;
+    }
     while (notify_assignment_index < trail.size()) {
         Lit l = trail[notify_assignment_index++];
         if (observed[var(l)])

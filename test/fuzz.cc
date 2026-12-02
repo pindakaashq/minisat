@@ -128,7 +128,11 @@ public:
     Propagator(size_t var_cnt) : var_cnt(var_cnt), clauses() {}
 
 public:
+    // All clauses given to the solver, which may forget them.
+    std::vector<std::vector<int>> given;
+
     void setClauses(std::vector<std::vector<int>> clauses) {
+        given = clauses;
         this->clauses.assign(std::make_move_iterator(clauses.begin()), std::make_move_iterator(clauses.end()));
     }
     bool check_model_assignments(const std::vector<int>& model) {
@@ -164,6 +168,13 @@ public:
 
     bool cb_check_found_model(const std::vector<int>& model) {
         assert(check_model_assignments(model));
+        // Provide forgotten clauses that the model violates again.
+        if (!clauses.empty())
+            return false;
+        std::unordered_set<int> model_set(model.begin(), model.end());
+        for (const auto& clause : given)
+            if (std::none_of(clause.begin(), clause.end(), [&](int lit) { return model_set.count(lit) > 0; }))
+                clauses.push_back(clause);
         return clauses.empty();
     }
 
@@ -247,7 +258,7 @@ CExternalPropagator c_propagator(Propagator* p) {
     CExternalPropagator c;
     c.data = p;
     c.is_lazy = false;
-    c.are_reasons_forgettable = false;
+    c.are_reasons_forgettable = getenv("FUZZ_FORGETTABLE_REASONS") != nullptr;
     c.notify_assignment = [](void* d, const int* lits, size_t size) {
         static_cast<Propagator*>(d)->notify_assignment(std::vector<int>(lits, lits + size)); };
     c.notify_new_decision_level = [](void* d) { static_cast<Propagator*>(d)->notify_new_decision_level(); };

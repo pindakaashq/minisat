@@ -362,6 +362,7 @@ private:
     void notify_assignments();                // Notify the propagator of all unnotified observed literals.
     bool in_decide = false;                   // Whether the propagator's 'decide' callback is running.
     int forced_backtrack_level = -1;          // Level requested by 'force_backtrack', or -1.
+    bool model_rejected = false;              // Whether a lazy propagator rejected a model and has clauses.
 private:
     std::vector<int> getCurrentModel();
     void external_get_reason(Lit lit, vec<Lit>& ps);
@@ -502,7 +503,8 @@ inline void     Solver::newDecisionLevel()                      {
     if (external_propagator) {
         assert(notify_backtrack == false);
         assert(notify_assignment_index == trail.size());
-        external_propagator->notify_new_decision_level(external_propagator->data);
+        if (!external_propagator->is_lazy)
+            external_propagator->notify_new_decision_level(external_propagator->data);
     }
 }
 
