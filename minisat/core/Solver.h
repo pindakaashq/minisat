@@ -353,8 +353,7 @@ protected:
 private:
     CExternalPropagator external_propagator_storage;
     int notify_assignment_index = 0;
-    bool notify_backtrack = false;
-    bool notify_restart = false;
+    bool notify_restart = false;              // Whether the next backtrack is a restart.
     std::vector<int> notify_buffer;
     VMap<char> observed;                      // Whether the propagator observes a variable.
     vec<Lit> notify_pending;                  // Observed literals to notify outside of trail order.
@@ -510,7 +509,6 @@ inline bool     Solver::locked          (const Clause& c) const { return value(c
 inline void     Solver::newDecisionLevel()                      {
     trail_lim.push(trail.size());
     if (external_propagator) {
-        assert(notify_backtrack == false);
         assert(notify_assignment_index == trail.size());
         if (!external_propagator->is_lazy)
             external_propagator->notify_new_decision_level(external_propagator->data);

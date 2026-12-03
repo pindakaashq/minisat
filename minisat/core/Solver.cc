@@ -268,7 +268,6 @@ void Solver::cancelUntil(int level) {
         if (external_propagator) {
             assert(notify_assignment_index >= trail.size());
             notify_assignment_index = trail.size();
-            notify_backtrack = true;
 
             // The propagator forgets literals notified above the new level, so
             // notify those that remain assigned again.
@@ -285,6 +284,10 @@ void Solver::cancelUntil(int level) {
                     notify_pending.push(late.first);
             }
             notify_late.resize(k);
+
+            // Notify now, because a conflict can ask for an explanation before the next fixpoint.
+            if (!external_propagator->is_lazy)
+                external_propagator->notify_backtrack(external_propagator->data, level, notify_restart);
         }
     }
 }
@@ -868,13 +871,13 @@ lbool Solver::search(int nof_conflicts)
 
         }else{
             // NO CONFLICT
-            if ((nof_conflicts >= 0 && conflictC >= nof_conflicts) || !withinBudget()){
+            bool interrupted = !withinBudget();
+            if ((nof_conflicts >= 0 && conflictC >= nof_conflicts) || interrupted){
                 // Reached bound on number of conflicts:
                 progress_estimate = progressEstimate();
+                notify_restart = !interrupted;
                 cancelUntil(0);
-                if (external_propagator && notify_backtrack && withinBudget()) {
-                    notify_restart = true;
-                }
+                notify_restart = false;
                 return l_Undef; }
 
             // Simplify the set of problem clauses:
@@ -888,13 +891,7 @@ lbool Solver::search(int nof_conflicts)
             notify_fixed();
 
             if (external_propagator) {
-                // notify external propagator of backtrack and assignment
-                if (notify_backtrack) {
-                    if (!external_propagator->is_lazy)
-                        external_propagator->notify_backtrack(external_propagator->data, decisionLevel(), notify_restart);
-                    notify_backtrack = false;
-                    notify_restart = false;
-                }
+                // Notify the propagator of new assignments.
                 notify_assignments();
 
                 // Request external units. A lazy propagator only checks models.
@@ -1565,8 +1562,6 @@ void Solver::connect_external_propagator(CExternalPropagator external_propagator
     external_propagator_storage = external_propagator;
     this->external_propagator = &external_propagator_storage;
     notify_assignment_index = 0;
-    notify_backtrack = false;
-    notify_restart = false;
     model_rejected = false;
     notify_pending.clear();
     notify_late.clear();
