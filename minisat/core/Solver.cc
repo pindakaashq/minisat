@@ -545,17 +545,16 @@ void Solver::analyzeFinal(Lit p, LSet& out_conflict)
                     std::tie(level, lit, c) = t;
                     (void)level; (void)lit;
                     assert(lit == trail[i]);
+                    assert(c != CRef_Undef || level == 0);
                     ref = vardata[x].reason = c;
-                    if (ref == CRef_Undef) {
-                        assert(level == 0);
-                        seen[x] = 0;
-                        continue;
-                    }
                 }
-                Clause& c = ca[ref];
-                for (int j = 1; j < c.size(); j++)
-                    if (level(var(c[j])) > 0)
-                        seen[var(c[j])] = 1;
+                // A reason of only root-level literals adds no assumption.
+                if (ref != CRef_Undef) {
+                    Clause& c = ca[ref];
+                    for (int j = 1; j < c.size(); j++)
+                        if (level(var(c[j])) > 0)
+                            seen[var(c[j])] = 1;
+                }
             }
             seen[x] = 0;
         }
