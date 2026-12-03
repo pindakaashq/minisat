@@ -123,12 +123,9 @@ void cminisat_reset_observed_vars (CMiniSat *slv) { slv->reset_observed_vars(); 
 bool cminisat_is_decision (CMiniSat *slv, int lit) { return slv->is_decision(lit); }
 void cminisat_force_backtrack (CMiniSat *slv, size_t new_level) { slv->force_backtrack(new_level); }
 
-void cminisat_connect_fixed_listener (CMiniSat *slv,
-                                      CFixedAssignmentListener listener) {
-    slv->set_fixed_listener(listener.data, listener.notify_fixed_assignment);
-}
-void cminisat_disconnect_fixed_listener (CMiniSat *slv) {
-    slv->set_fixed_listener(nullptr, nullptr);
+void cminisat_set_fixed_listener (CMiniSat *slv, void *data,
+                                  void (*fixed) (void *data, int lit)) {
+    slv->set_fixed_listener(data, fixed);
 }
 
 } // extern "C"
