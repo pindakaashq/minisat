@@ -30,9 +30,6 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 using namespace Minisat;
 
 
-// debug print vec<Lit>, vec<Var>
-[[maybe_unused]] static void print_vec_lit(const vec<Lit>& v) { for (int i = 0; i < v.size(); i++) printf("%d ", LitToint(v[i])); printf("\n"); }
-[[maybe_unused]] static void print_vec_var(const vec<Var>& v) { for (int i = 0; i < v.size(); i++) printf("%d ", LitToint(mkLit(v[i]))); printf("\n"); }
 
 
 //=================================================================================================
@@ -544,7 +541,9 @@ void Solver::analyzeFinal(Lit p, LSet& out_conflict)
                 try {
                     ref = reasonLazy(x);
                 } catch (std::tuple<int, Lit, CRef> t) {
-                    auto [level, lit, c] = t;
+                    int level; Lit lit; CRef c;
+                    std::tie(level, lit, c) = t;
+                    (void)level; (void)lit;
                     assert(lit == trail[i]);
                     ref = vardata[x].reason = c;
                     if (ref == CRef_Undef) {
@@ -820,7 +819,8 @@ lbool Solver::search(int nof_conflicts)
                 analyze(confl, learnt_clause, backtrack_level);
             } catch (std::tuple<int, Lit, CRef> t) {
                 for (int i = 0; i < analyze_toclear.size(); i++) seen[var(analyze_toclear[i])] = 0;
-                auto [level, lit, c] = t;
+                int level; Lit lit; CRef c;
+                std::tie(level, lit, c) = t;
                 cancelUntil(level);
                 uncheckedEnqueue(lit, c);
                 continue;
@@ -1475,6 +1475,7 @@ CRef Solver::reasonLazy(Var x) {
 }
 
 CRef Solver::add_clause_lazy(Lit lit, vec<Lit>& ps) {
+    (void)lit; // Only read in assertions.
     // empty clause
     if (ps.size() == 0) {
         assert(false);
